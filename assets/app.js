@@ -90,6 +90,7 @@ let stateData = null;
 let submitted = false;
 let countdownShown = -1;
 let renderToken = 0;
+let restoreFailed = false;
 
 /* =========================================================
    유틸
@@ -284,6 +285,7 @@ function renderHome(){
           Quiz를 이용해서 친구와 실시간으로 대결해보세요.
         </p>
 
+        ${restoreFailed && loadSession() ? '<p role="status" class="sub">기존 방 연결을 복구하지 못했습니다. 참가 기록은 보존했습니다.</p><button class="btn" id="retryBattleSession">다시 연결</button>' : ''}
         <div class="home-choice">
 
           <button class="home-card" id="createBattle">
@@ -302,6 +304,8 @@ function renderHome(){
     </main>
     `;
 
+  const retry = document.getElementById("retryBattleSession");
+  if(retry) retry.onclick = async () => {retry.disabled=true;await restoreSession();};
   document.getElementById("createBattle").onclick = () => {
     role = "host";
     renderSetup();
@@ -2238,6 +2242,7 @@ async function leaveRoom(deleteRoom = false){
 
 async function restoreSession(){
 
+  restoreFailed = false;
   const session =
     loadSession();
 
@@ -2363,11 +2368,13 @@ async function restoreSession(){
 
     console.error(error);
 
-    clearSession();
-
+    // A rejected read/write is not proof that the room disappeared.
+    // Retain the original local session so a transient outage or denied rule
+    // cannot permanently lose the player's rejoin information.
+    restoreFailed = true;
     pin = "";
     playerId = "";
-
+    screen = "home";
     render();
   }
 }
