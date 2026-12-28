@@ -16,5 +16,12 @@ let now=Date.now();await no(update(ref(h,p+'/state'),{phase:'playing',roundStart
 await new Promise(r=>setTimeout(r,3100));now=Date.now();await yes(update(ref(h,p+'/state'),{phase:'playing',roundStartedAt:now,roundEndsAt:now+10000,updatedAt:tv}));
 const ans={answer:1,submitted:true,submittedAt:tv};await no(set(ref(g,p+'/players/a0/answers/0'),ans));await no(set(ref(g,p+'/players/b0/answers/1'),ans));await no(set(ref(g,p+'/players/b0/score'),100));await yes(set(ref(g,p+'/players/b0/answers/0'),ans));await no(set(ref(g,p+'/players/b0/answers/0'),{...ans,answer:2}));await no(set(ref(g,p+'/players/b0/answers/0'),null));
 await no(update(ref(h,p+'/state'),{phase:'result',resultEndsAt:Date.now()+2200,updatedAt:tv}));await yes(set(ref(h,p+'/players/a0/answers/0'),ans));await yes(update(ref(h,p+'/state'),{phase:'result',resultEndsAt:Date.now()+2200,updatedAt:tv}));
-await new Promise(r=>setTimeout(r,2300));await yes(set(ref(h,p+'/state'),{phase:'finished',round:0,finishedAt:tv,updatedAt:tv}));await no(set(ref(h,p),null));await no(set(ref(g,'battle/9876'),{}));console.log('PASS',n);
+await new Promise(r=>setTimeout(r,2300));await yes(set(ref(h,p+'/state'),{phase:'finished',round:0,finishedAt:tv,updatedAt:tv}));await no(set(ref(h,p),null));await no(set(ref(g,'battle/9876'),{}));const team='battleClassicV2/9878';await yes(set(ref(h,team),{...room,meta:{...room.meta,mode:'team',teamSize:4}}));
+await no(set(ref(h,team+'/state'),{phase:'countdown',round:0,countdownEndsAt:Date.now()+3000,roundStartedAt:0,roundEndsAt:0,resultEndsAt:0,updatedAt:tv}));
+for(const slot of ['a1','a2','a3','b0','b1','b2','b3']){const uid='test_'+slot;await yes(set(ref(uid,team+'/players/'+slot),pl(uid,'player',slot[0].toUpperCase())))}
+await no(set(ref('ninth',team+'/players/b4'),pl('ninth','player','B')));
+await no(set(ref(g,team+'/players/a1'),pl(g,'player','A')));
+await no(set(ref('test_a1',team+'/players/b3'),pl('test_a1','player','B')));
+await yes(set(ref(h,team+'/state'),{phase:'countdown',round:0,countdownEndsAt:Date.now()+3000,roundStartedAt:0,roundEndsAt:0,resultEndsAt:0,updatedAt:tv}));
+console.log('PASS',n);
 }finally{}

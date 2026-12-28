@@ -104,6 +104,7 @@ let timer = null;
 let stateData = null;
 
 let submitted = false;
+let ownAnswers = {};
 let countdownShown = -1;
 let renderToken = 0;
 let restoreFailed = false;
@@ -908,6 +909,7 @@ function subscribeRoom(){
     }
 
     role=me.role;
+    ownAnswers=me.answers||{};
     if(me.team){
       myTeam = me.team;
     }
@@ -1338,7 +1340,7 @@ function updateCountdown(state){
 
 function renderPlaying(){
 
-  submitted = false;
+  submitted = !!ownAnswers[String(questionIndex)]?.submitted;
 
   const q = currentQuestion();
 
@@ -1435,11 +1437,10 @@ function renderPlaying(){
     `;
 
   document.querySelectorAll("[data-index]").forEach(btn => {
-
-    btn.onclick = () =>
-      submitAnswer(Number(btn.dataset.index));
-
+    btn.disabled = submitted;
+    btn.onclick = () => submitAnswer(Number(btn.dataset.index));
   });
+  if(submitted){const status=document.getElementById("answerStatus");if(status)status.textContent="이미 제출한 답변을 복원했습니다.";}
 
   updateScoreUI();
   updatePlayingTimer(stateData || {});
@@ -1615,12 +1616,8 @@ async function submitAnswer(answerIndex){
 
     /*
       중요:
-      클라이언트에서 score를 직접 증가시키는 대신
-      해당 round의 answer 기록과 score 변경을
-      한 번의 update로 처리합니다.
-
-      또한 이미 answer가 존재하면 다시 점수를
-      지급하지 않습니다.
+      UID 계정의 라운드 답변을 한 번만 기록합니다.
+      점수는 저장하지 않고 불변 답변에서 계산합니다.
     */
 
     if(answerIndex>=0){
@@ -2140,6 +2137,7 @@ async function leaveRoom(deleteRoom = false){
 
     pin = "";
     playerId = "";
+    ownAnswers = {};
     playerName = "";
     questionIndex = 0;
 
@@ -2216,6 +2214,7 @@ async function restoreSession(){
     }
 
     role=me.role;
+    ownAnswers=me.answers||{};
     mode =
       room.meta?.mode || mode;
 
