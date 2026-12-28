@@ -20,6 +20,22 @@ const firebaseConfig = {
 
 firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
+const auth = firebase.auth();
+const ROOT = "battleClassicV2";
+let authPromise, serverOffset = 0;
+db.ref(".info/serverTimeOffset").on("value",s=>{ serverOffset=Number(s.val())||0; });
+const serverNow=()=>Date.now()+serverOffset;
+async function authenticate(){
+  if(!authPromise) authPromise=new Promise((resolve,reject)=>{
+    const stop=auth.onAuthStateChanged(async user=>{stop();try{resolve(user||(await auth.signInAnonymously()).user)}catch(e){reject(e)}},reject);
+  }).catch(e=>{authPromise=null;throw e});
+  const user=await authPromise;if(auth.currentUser?.uid!==user.uid){authPromise=null;throw Error("로그인 계정이 바뀌었습니다. 새로고침해주세요.")}
+  return user.uid;
+}
+function validQuestions(value){
+  const list=Array.isArray(value)?value:Object.values(value||{});
+  return list.filter(q=>q&&typeof q.text==="string"&&q.text.length>0&&q.text.length<=2000&&Array.isArray(q.choices)&&q.choices.length===4&&q.choices.every(x=>typeof x==="string"&&x.length>0&&x.length<=500)&&Number.isInteger(q.correct)&&q.correct>=0&&q.correct<=3).slice(0,30).map(q=>({text:q.text,choices:q.choices,correct:q.correct}));
+}
 
 /*
   Battle 상태
@@ -60,7 +76,7 @@ const DEFAULT_QUESTIONS = [
   }
 ];
 
-const SESSION_KEY = "formwheel_battle_session_v3";
+const SESSION_KEY = "formwheel_battle_session_v4_uid";
 
 /* =========================================================
    로컬 상태
@@ -134,7 +150,7 @@ function cleanup(){
 }
 
 function battleRef(){
-  return db.ref("battle/" + pin);
+  return db.ref(ROOT + "/" + pin);
 }
 
 function playersRef(){
@@ -189,8 +205,7 @@ function isTeam(){
 
 function getPlayersArray(value){
   return Object.entries(value || {}).map(([id,p]) => ({
-    id,
-    ...(p || {})
+    id,...(p || {}),score:Object.entries(p?.answers||{}).reduce((n,[i,a])=>n+(a?.answer===questions[Number(i)]?.correct?1:0),0)
   }));
 }
 
@@ -461,13 +476,14 @@ async function loadQuizList(){
 
   try{
 
-    const snap = await db.ref("quizzes").once("value");
+    await authenticate();
+    const snap = await db.ref("formwheelV2/quizV2/library").once("value");
     const value = snap.val() || {};
 
     list = Object.entries(value).map(([id,q]) => ({
       id,
-      ...(q || {})
-    }));
+      ...(q || {}), questions:validQuestions(q?.questions)
+    })).filter(q=>q.questions.length);
 
   }catch(error){
 
@@ -543,7 +559,7 @@ async function createBattle(){
   const nameInput = document.getElementById("hostName");
   const error = document.getElementById("setupError");
 
-  const name = nameInput.value.trim();
+  const name = nameInput.value.trim().slice(0,24);
 
   if(!name){
     error.textContent = "닉네임을 입력해주세요.";
@@ -562,70 +578,25 @@ async function createBattle(){
 
   try{
 
-    let newPin = "";
-
+    const uid=await authenticate();
+    playerId="a0";
+    playerName=name;role="host";myTeam="A";questionIndex=0;
+    questions=validQuestions(questions);
+    if(!questions.length) throw Error("사용할 문제가 없습니다.");
+    const player={uid,name,role:"host",team:"A",connected:true,joinedAt:firebase.database.ServerValue.TIMESTAMP,lastSeenAt:firebase.database.ServerValue.TIMESTAMP};
+    const roomData={
+      meta:{hostId:playerId,hostName:name,hostUid:uid,mode,teamSize:mode==="team"?teamSize:1,timeLimit,quizId:selectedQuizId,questionCount:questions.length,questions},
+      state:{phase:PHASE.WAITING,round:-1,countdownEndsAt:0,roundStartedAt:0,roundEndsAt:0,resultEndsAt:0,updatedAt:firebase.database.ServerValue.TIMESTAMP},
+      players:{a0:player}
+    };
+    pin="";
     for(let i=0;i<10;i++){
-
-      const candidate = makePin();
-      const snap = await db.ref("battle/" + candidate).once("value");
-
-      if(!snap.exists()){
-        newPin = candidate;
-        break;
-      }
+      const candidate=makePin();
+      try{const tx=await db.ref(ROOT+"/"+candidate).transaction(old=>old===null?roomData:undefined,undefined,false);
+      if(tx.committed){pin=candidate;break}}
+      catch(e){if(!String(e.code||e.message).toLowerCase().includes("permission"))throw e;}
     }
-
-    if(!newPin){
-      throw new Error("방 코드를 생성하지 못했습니다.");
-    }
-
-    pin = newPin;
-    playerId = randomId();
-    playerName = name;
-    role = "host";
-    myTeam = "A";
-    questionIndex = 0;
-
-    const player = {
-      name,
-      role:"host",
-      team:mode === "team" ? "A" : null,
-      score:0,
-      connected:true,
-      joinedAt:firebase.database.ServerValue.TIMESTAMP,
-      lastSeenAt:firebase.database.ServerValue.TIMESTAMP
-    };
-
-    const roomData = {
-
-      meta:{
-        hostId:playerId,
-        hostName:name,
-        mode,
-        teamSize:mode === "team" ? teamSize : null,
-        timeLimit,
-        quizId:selectedQuizId,
-        questionCount:questions.length,
-        questions:questions
-      },
-
-      state:{
-        phase:PHASE.WAITING,
-        round:-1,
-        countdownEndsAt:0,
-        roundStartedAt:0,
-        roundEndsAt:0,
-        resultEndsAt:0,
-        updatedAt:firebase.database.ServerValue.TIMESTAMP
-      },
-
-      players:{
-        [playerId]:player
-      }
-
-    };
-
-    await db.ref("battle/" + pin).set(roomData);
+    if(!pin)throw Error("방 코드를 생성하지 못했거나 운영 Firebase 권한 적용이 필요합니다.");
 
     saveSession();
 
@@ -773,7 +744,7 @@ async function joinBattle(){
   const btn = document.getElementById("joinBtn");
 
   const code = pinInput.value.trim();
-  const name = nameInput.value.trim();
+  const name = nameInput.value.trim().slice(0,24);
 
   if(!/^\d{4}$/.test(code)){
     error.textContent = "4자리 Battle 코드를 입력해주세요.";
@@ -790,82 +761,29 @@ async function joinBattle(){
 
   try{
 
-    const roomSnap =
-      await db.ref("battle/" + code).once("value");
-
-    if(!roomSnap.exists()){
-      throw new Error("존재하지 않는 Battle입니다.");
-    }
-
-    const room = roomSnap.val();
-
-    const phase =
-      room.state?.phase || PHASE.WAITING;
-
-    if(phase !== PHASE.WAITING){
-      throw new Error("이미 시작된 Battle입니다.");
-    }
-
-    const players = getPlayersArray(room.players);
-
-    mode =
-      room.meta?.mode === "team"
-      ? "team"
-      : "1v1";
-
-    teamSize =
-      Number(room.meta?.teamSize || 2);
-
-    if(mode === "1v1"){
-
-      if(players.some(p => p.role === "player")){
-        throw new Error("이미 상대 플레이어가 참가했습니다.");
+    const uid=await authenticate();
+    const target=db.ref(ROOT+"/"+code), room=(await target.once("value")).val();
+    if(!room)throw Error("존재하지 않는 Battle입니다.");
+    mode=room.meta.mode;teamSize=Number(room.meta.teamSize);timeLimit=Number(room.meta.timeLimit);
+    questions=validQuestions(room.meta.questions);questionIndex=0;pin=code;
+    let slot=Object.keys(room.players||{}).find(k=>room.players[k]?.uid===uid);
+    if(!slot){
+      if(room.state.phase!==PHASE.WAITING)throw Error("이미 시작된 Battle입니다.");
+      const options=Array.from({length:teamSize},(_,i)=>["b"+i,"a"+i]).flat().filter(k=>k!=="a0");
+      for(const k of options){
+        if(room.players?.[k])continue;
+        try{const tx=await target.child("players/"+k).transaction(old=>old===null?{uid,name:name.slice(0,24),role:"player",team:k[0].toUpperCase(),connected:true,joinedAt:firebase.database.ServerValue.TIMESTAMP,lastSeenAt:firebase.database.ServerValue.TIMESTAMP}:undefined,undefined,false);if(tx.committed){slot=k;break}}
+        catch(e){const current=(await target.once("value")).val();slot=Object.keys(current?.players||{}).find(x=>current.players[x]?.uid===uid);if(slot)break;if(current?.state?.phase!==PHASE.WAITING)throw e;}
       }
-
-    }else{
-
-      const team = autoTeam(players);
-
-      if(!team){
-        throw new Error("Battle 인원이 가득 찼습니다.");
-      }
-
-      myTeam = team;
     }
-
-    pin = code;
-    playerId = randomId();
-    playerName = name;
-    role = "player";
-
-    timeLimit =
-      Number(room.meta?.timeLimit || 10);
-
-    questions =
-      Array.isArray(room.meta?.questions) &&
-      room.meta.questions.length
-      ? room.meta.questions
-      : DEFAULT_QUESTIONS.slice();
-
-    questionIndex = 0;
-
-    const player = {
-      name,
-      role:"player",
-      team:mode === "team" ? myTeam : null,
-      score:0,
-      connected:true,
-      joinedAt:firebase.database.ServerValue.TIMESTAMP,
-      lastSeenAt:firebase.database.ServerValue.TIMESTAMP
-    };
-
-    await db.ref(
-      "battle/" + pin + "/players/" + playerId
-    ).set(player);
+    if(!slot)throw Error("인원이 가득 찼거나 참가 권한이 없습니다.");
+    playerId=slot;const me=(await target.child("players/"+slot).once("value")).val();
+    if(me?.uid!==uid)throw Error("참가 계정 불일치");
+    playerName=me.name;role=me.role;myTeam=me.team;
 
     saveSession();
 
-    screen = "playerLobby";
+    screen = role==="host"?"hostLobby":"playerLobby";
     render();
 
     subscribeRoom();
@@ -979,7 +897,7 @@ function subscribeRoom(){
 
     const me = room.players?.[playerId];
 
-    if(!me){
+    if(!me || me.uid!==auth.currentUser?.uid){
 
       clearSession();
 
@@ -989,6 +907,7 @@ function subscribeRoom(){
       return;
     }
 
+    role=me.role;
     if(me.team){
       myTeam = me.team;
     }
@@ -1005,7 +924,7 @@ function subscribeRoom(){
     }
   };
 
-  roomRef.on("value", callback);
+  roomRef.on("value", callback,error=>{console.error(error);restoreFailed=true;cleanup();screen="home";render();});
 
   listeners.push(() =>
     roomRef.off("value", callback)
@@ -1184,7 +1103,7 @@ function syncPhase(room){
     }
 
     if(role === "player" && screen !== "playerLobby"){
-      screen = "playerLobby";
+      screen = role==="host"?"hostLobby":"playerLobby";
       render();
     }
 
@@ -1274,7 +1193,7 @@ async function startBattle(){
     return;
   }
 
-  const now = Date.now();
+  const now = serverNow();
 
   await stateRef().set({
 
@@ -1347,7 +1266,7 @@ function updateCountdown(state){
     const remain =
       Math.max(
         0,
-        end - Date.now()
+        end - serverNow()
       );
 
     const number =
@@ -1385,7 +1304,7 @@ function updateCountdown(state){
           Number(current.round) === Number(state.round)
         ){
 
-          const now = Date.now();
+          const now = serverNow();
 
           await stateRef().update({
 
@@ -1544,7 +1463,7 @@ function updatePlayingTimer(state){
     const remainMs =
       Math.max(
         0,
-        end - Date.now()
+        end - serverNow()
       );
 
     const remain =
@@ -1655,7 +1574,7 @@ async function submitAnswer(answerIndex){
 
   submitted = true;
 
-  clearTimer();
+  if(role!=="host") clearTimer();
 
   const q = currentQuestion();
 
@@ -1704,19 +1623,11 @@ async function submitAnswer(answerIndex){
       지급하지 않습니다.
     */
 
-    const playerRef =
-      playersRef().child(playerId);
-
-    const roundKey = String(questionIndex);
-    await playerRef.transaction(player => {
-      if(!player || player.answers?.[roundKey]?.submitted) return;
-      const points = correct ? 1 : 0;
-      player.score = Number(player.score || 0) + points;
-      player.answers = player.answers || {};
-      player.answers[roundKey] = {answer:answerIndex,correct,points,submitted:true,submittedAt:firebase.database.ServerValue.TIMESTAMP};
-      player.lastSeenAt = firebase.database.ServerValue.TIMESTAMP;
-      return player;
-    }, undefined, false);
+    if(answerIndex>=0){
+      const answerRef=playersRef().child(playerId).child("answers/"+String(questionIndex));
+      const tx=await answerRef.transaction(old=>old===null?{answer:answerIndex,submitted:true,submittedAt:firebase.database.ServerValue.TIMESTAMP}:undefined,undefined,false);
+      if(!tx.committed && !(await answerRef.once("value")).exists()) throw Error("답변 저장 실패");
+    }
 
     await tryFinishRound();
 
@@ -1769,7 +1680,7 @@ async function tryFinishRound(){
       getPlayersArray(playersSnap.val());
 
     const endedByTime =
-      Date.now() >= Number(state.roundEndsAt || 0);
+      serverNow() >= Number(state.roundEndsAt || 0);
 
     const everyoneAnswered =
       allAnswered(players,questionIndex);
@@ -1802,7 +1713,7 @@ async function tryFinishRound(){
     }
 
     const resultEnd =
-      Date.now() + 2200;
+      serverNow() + 2200;
 
     await stateRef().update({
 
@@ -1888,7 +1799,7 @@ function renderResult(){
 
     timer = setInterval(async () => {
 
-      if(Date.now() >= end){
+      if(serverNow() >= end){
 
         clearTimer();
 
@@ -1911,7 +1822,7 @@ function renderResult(){
 
         }else{
 
-          const now = Date.now();
+          const now = serverNow();
 
           await stateRef().set({
 
@@ -2202,7 +2113,7 @@ async function leaveRoom(deleteRoom = false){
 
     if(pin && playerId){
 
-      if(role === "host" && deleteRoom){
+      if(role === "host" && deleteRoom && stateData?.phase===PHASE.WAITING){
 
         await battleRef().remove();
 
@@ -2253,6 +2164,7 @@ async function restoreSession(){
 
   try{
 
+    const uid=await authenticate();
     pin = session.pin;
     playerId = session.playerId;
     playerName = session.playerName;
@@ -2284,7 +2196,7 @@ async function restoreSession(){
     const me =
       room.players?.[playerId];
 
-    if(!me){
+    if(!me || me.uid!==uid){
 
       clearSession();
 
@@ -2303,6 +2215,7 @@ async function restoreSession(){
         room.meta.questions;
     }
 
+    role=me.role;
     mode =
       room.meta?.mode || mode;
 
